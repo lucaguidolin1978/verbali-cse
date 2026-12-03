@@ -5,7 +5,7 @@ import {
 } from './db.js';
 
 // Mostrata in Impostazioni: serve a capire se il tablet ha l'ultima versione.
-const VERSIONE = '23 · 22/10/2026';
+const VERSIONE = '24 · 03/12/2026';
 import { CHECKLIST, VOCI, GRAVITA } from './checklist.js';
 import { CATALOGO } from './catalogo.js';
 import { LOGO_SCURO } from './logo.js';
@@ -403,6 +403,17 @@ function CatalogoPage() {
 
 const Empty = ({ children }) => html`<p class="empty">${children}</p>`;
 
+// Pagina mostrata quando si apre qualcosa che non esiste più (es. tornando indietro dopo averlo eliminato).
+function NonTrovato({ cosa, torna = '/', etichetta = 'Torna alla Home' }) {
+  return html`<${Header} title="Non trovato" />
+  <main>
+    <div class="card">
+      <p class="empty">${cosa}</p>
+      <a class="btn primary big" href=${'#' + torna}>${etichetta}</a>
+    </div>
+  </main>`;
+}
+
 function Header({ title, back, logo, children }) {
   return html`<header class="top">
     ${back && html`<button class="icon-btn" aria-label="Indietro" onClick=${() => go(back)}><${Icon} d=${I.back} /></button>`}
@@ -547,19 +558,20 @@ const CANTIERE_VUOTO = {
 
 function CantiereForm({ id }) {
   const nuovo = id === 'nuovo';
-  const [c, setC] = useState(null);
+  const [c, setC] = useState(undefined);
   const [dirty, setDirty] = useState(false);
   useEffect(() => {
     (async () => {
       if (nuovo) {
         const imp = await getImpostazioni();
         setC({ ...CANTIERE_VUOTO, cse: [imp.titolo, imp.nome].filter(Boolean).join(' ') });
-      } else setC(await db.cantieri.get(Number(id)));
+      } else setC((await db.cantieri.get(Number(id))) || null);
     })();
   }, [id]);
   const imprese = useLive(() => db.imprese.orderBy('ragioneSociale').toArray());
   const links = useLive(() => nuovo ? [] : db.cantiereImprese.where('cantiereId').equals(Number(id)).toArray(), [id]);
   const verbali = useLive(() => nuovo ? [] : db.verbali.where('cantiereId').equals(Number(id)).reverse().sortBy('data'), [id]);
+  if (c === null) return html`<${NonTrovato} cosa="Questo cantiere non esiste più: forse è stato eliminato." torna="/cantieri" etichetta="Vai ai cantieri" />`;
   if (!c || !imprese || !links || !verbali) return null;
 
   const set = v => { setC(v); setDirty(true); };
@@ -916,14 +928,15 @@ function RicercaPiva({ impresa, onDati, nuova }) {
 
 function ImpresaForm({ id, cantiere, precompila }) {
   const nuova = id === 'nuova';
-  const [i, setI] = useState(null);
+  const [i, setI] = useState(undefined);
   const [dirty, setDirty] = useState(false);
   useEffect(() => {
-    if (!nuova) { db.imprese.get(Number(id)).then(setI); return; }
+    if (!nuova) { db.imprese.get(Number(id)).then(x => setI(x || null)); return; }
     // Dalla ricerca nella scheda cantiere può arrivare una P.IVA o un nome già scritti.
     const p = (precompila || '').trim();
     setI({ ...IMPRESA_VUOTA, ...(/^\d{11}$/.test(p) ? { piva: p } : p ? { ragioneSociale: p } : {}) });
   }, [id]);
+  if (i === null) return html`<${NonTrovato} cosa="Questa impresa non esiste più: forse è stata eliminata." torna="/imprese" etichetta="Vai alle imprese" />`;
   if (!i) return null;
   const set = v => { setI(v); setDirty(true); };
   const f = binder(i, set);
@@ -986,14 +999,15 @@ function ImpresaForm({ id, cantiere, precompila }) {
 const PASSI = ['Intestazione', 'Presenze', 'NC precedenti', 'Checklist', 'Non conformità', 'Osservazioni', 'Firme'];
 
 function useVerbale(id) {
-  const [v, setV] = useState(null);
+  const [v, setV] = useState(undefined);
   const latest = useRef(null); const timer = useRef(null);
   const flush = useCallback(async () => {
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
     if (latest.current) await db.verbali.put(latest.current);
   }, []);
   useEffect(() => {
-    db.verbali.get(id).then(x => { latest.current = x; setV(x); });
+    // null = il verbale non esiste (eliminato); undefined = ancora in caricamento.
+    db.verbali.get(id).then(x => { latest.current = x || null; setV(x || null); });
     const onHide = () => { if (document.visibilityState === 'hidden') flush(); };
     document.addEventListener('visibilitychange', onHide);
     return () => { document.removeEventListener('visibilitychange', onHide); if (timer.current) flush(); };
@@ -1012,6 +1026,7 @@ function Sopralluogo({ id, step }) {
   const [v, upd, flush] = useVerbale(vid);
   const cantiere = useLive(() => v ? db.cantieri.get(v.cantiereId) : undefined, [v?.cantiereId]);
   const imprese = useLive(() => db.imprese.toArray());
+  if (v === null) return html`<${NonTrovato} cosa="Questo sopralluogo non esiste più: forse è stato eliminato." /><${Nav} attivo="" />`;
   if (!v || !cantiere || !imprese) return null;
   if (v.stato === 'chiuso') { go(`/verbale/${vid}`); return null; }
 
@@ -1489,7 +1504,7 @@ function PassoFirme({ v, upd, flush, vid, imprese }) {
 
 function VerbaleView({ id }) {
   const vid = Number(id);
-  const v = useLive(() => db.verbali.get(vid), [vid]);
+  const v = useLive(() => db.verbali.get(vid).then(x => x || null), [vid]);
   const c = useLive(() => v ? db.cantieri.get(v.cantiereId) : undefined, [v?.cantiereId]);
   const ncs = useLive(() => db.nonConformita.where('verbaleId').equals(vid).toArray(), [vid]);
   const imprese = useLive(() => db.imprese.toArray());
@@ -1497,6 +1512,7 @@ function VerbaleView({ id }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [vedi, setVedi] = useState(null);
+  if (v === null) return html`<${NonTrovato} cosa="Questo verbale non esiste più: forse è stato eliminato." />`;
   if (!v || !c || !ncs || !imprese) return null;
   if (v.stato !== 'chiuso') { go(`/sopralluogo/${vid}/0`); return null; }
 
